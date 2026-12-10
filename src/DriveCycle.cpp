@@ -2,7 +2,10 @@
 // interpolate per phase; lamps switch at boundaries; fuel drains over a lap;
 // the electric side (power, SoC, consumption, range, gear) and the driver
 // assist record (posted limit, lead gap, collision risk) follow the same
-// formulas the demo uses, so the two look alike on screen.
+// formulas the demo uses, so the two look alike on screen. Contract 1.3
+// additions: a route of five legs per lap (street, manoeuvre, lanes) that
+// arrives in the lap's last phase, a media playlist, fuel range and rate,
+// lane keeping and the exterior lights.
 #include "DriveCycle.h"
 #include "State.h"
 #include "Threads.h"
@@ -90,6 +93,26 @@ unsigned short rpmRaw(double rpm)
 }
 
 double clampd(double v, double lo, double hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+// Contract codes: manoeuvre (left 2, right 3, straight 1, roundabout 9,
+// destination 13), road class, lane arrows (straight 1, left 3, right 6).
+struct Leg { const char *street; int manoeuvre; int road; int lanes; unsigned recommended; int arrows[4]; };
+const Leg kLegs[] = {
+    { "North Wisteria Lane", 2, 5, 2, 0x1, { 3, 1 } },
+    { "Harbour Road",        1, 3, 3, 0x6, { 3, 1, 1 } },
+    { "Station Square",      9, 2, 0, 0x0, { } },
+    { "Elm Street",          3, 4, 4, 0x8, { 3, 1, 1, 6 } },
+    { "Lakeside Park",      13, 5, 2, 0x3, { 1, 1 } },
+};
+constexpr int kLegCount = sizeof kLegs / sizeof kLegs[0];
+constexpr double kRouteKm = 22.0;
+
+struct Track { const char *title, *artist; };
+const Track kPlaylist[] = {
+    { "Night Drive", "Demo Radio" }, { "Coastline", "The Wisterias" },
+    { "Long Way Home", "Harbour Lights" }, { "Ørsted Avenue", "Café Señor" },     // non-ASCII on purpose
+};
+constexpr int kTrackMs = 15000;
 
 } // namespace
 
@@ -180,6 +203,18 @@ void drive_cycle_thread(DriveCycle cycle)
         const int throttlePct = flow > 0 ? static_cast<int>(flow) : 0;
         const int tripMin = static_cast<int>(tripMs / 60000);
 
+        // v1.3
+        const double fuelRate = 0.6 + std::max(0.0, powerKw) / 90.0 * 18.0 + speed * 0.02;   // L/h
+        const double fuelEco = speed > 5.0 ? fuelRate * 100.0 / speed : -1.0;
+        const int fuelRange = static_cast<int>(fuel / 100.0 * 50.0 / 6.5 * 100.0);             // 50 L tank at 6.5 L/100 km
+        const bool lastPhase = phase == static_cast<int>(cycle.phases.size()) - 1;
+        const int legMs = total / kLegCount;
+        const int leg = std::min(lapElapsed / legMs, kLegCount - 1);
+        const double legT = static_cast<double>(lapElapsed - leg * legMs) / legMs;
+        const double remainingKm = lastPhase ? 0.0 : kRouteKm * (1.0 - static_cast<double>(lapElapsed) / total) + 0.1;
+        const Leg &L = kLegs[leg];
+        const Track &trk = kPlaylist[(tripMs / kTrackMs) % (sizeof kPlaylist / sizeof kPlaylist[0])];
+
         {
             std::lock_guard<std::mutex> lock(g_state.mutex);
             EmuState &s = g_state;
@@ -221,6 +256,25 @@ void drive_cycle_thread(DriveCycle cycle)
             s.belts = (lamps & (1u << 8)) ? 0x01u : 0x03u;                          // seatbelt lamp: passenger unbuckled
             s.doors = (lamps & (1u << 7)) ? 0x01u : 0x00u;                          // door lamp: front left ajar
             s.windows = speed < 45.0 ? 0x01u : 0x00u;
+            // v1.3
+            s.telltales2 = 0x6u | ((lamps & (1u << 6)) ? 0x8u : 0u);              // low beam + side lights; adaptive with high beam
+            s.laneKeep = steady ? 3 : (speed > 30.0 ? 2 : 1);
+            s.fuelRateLph = fuelRate;
+            s.fuelEconomy = fuelEco;
+            s.fuelRangeKm = fuelRange;
+            s.routeState = lastPhase ? 4 : 2;
+            s.navManoeuvre = lastPhase ? 13 : L.manoeuvre;
+            s.navDistM = lastPhase ? 0 : static_cast<int>(600.0 * (1.0 - legT));
+            s.navEtaMin = static_cast<int>(remainingKm / 40.0 * 60.0 + 0.5);
+            s.navRoad = L.road;
+            s.navRemainingKm = remainingKm;
+            s.laneCount = lastPhase ? 0 : L.lanes;
+            s.lanesRecommended = L.recommended;
+            for (int i = 0; i < 8; i++) s.laneArrows[i] = (i < 4 && i < L.lanes) ? L.arrows[i] : 0;
+            s.street = lastPhase ? "" : L.street;
+            s.mediaTitle = trk.title;
+            s.mediaArtist = trk.artist;
+            s.mediaSource = "FM 101.5";
         }
 
         phaseElapsed += cycle.tickMs;

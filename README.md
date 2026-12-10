@@ -38,7 +38,10 @@ consumption, odometer, gear, power state, motor speed, motor power, a
 driver-assist record (eco score, posted speed limit, collision risk, lane
 state, lead-vehicle gap) and, for contract 1.2, cruise control and drive
 mode (`0x0105`), tires (`0x0106`), trip statistics (`0x0107`), the charge
-session (`0x0108`) and occupancy (`0x0109`), all as multi-frame transfers. The record layouts are documented in
+session (`0x0108`) and occupancy (`0x0109`), and for contract 1.3 fuel
+range and rate (`0x010A`, hybrid only), navigation and route with lane
+guidance (`0x010B`) and the street and media texts (`0x010C`-`0x010F`, UTF-8),
+all as multi-frame transfers. The record layouts are documented in
 `car-can-proxy/docs/emulator-ev-profile.md`.
 
 | PID | Signal | netcat knob | Unit |
@@ -59,6 +62,8 @@ session (`0x0108`) and occupancy (`0x0109`), all as multi-frame transfers. The r
 | `0x5B` (ev, hybrid) | hybrid battery pack remaining life | (follows `soc`) | percent |
 | `0x5C` (ice, hybrid) | engine oil temperature | `oilt <degC>` | degrees C |
 | `0x420` (broadcast, 100 ms) | telltale bitmask, 32-bit little-endian | `tt <mask>` | hex or decimal |
+| `0x421` (broadcast, 100 ms) | second telltale word (contract 1.3 bits 0-13), 32-bit little-endian | `tt2 <mask>` | hex or decimal |
+| `0x5C1` (broadcast, 50 ms) | steering-wheel buttons: held mask, event counter, last three events | `btn <name> [long]`, `held <mask>` | see below |
 
 Battery ECU knobs (`ev`, `hybrid`): `soc <pct>`, `soh <pct>`, `packv <V>`,
 `packi <A>` (negative = charging), `chg <0-3>`, `range <km>`, `cons <Wh/km>`,
@@ -71,6 +76,15 @@ cruise `cruise <0-3>`, `setspd <km/h>`, `gapset <0-4>`, `mode <0-7>`; tires
 trip `tripkm`, `tripmin`, `tripavg <km/h>`, `tripfuel <L/100km>`; charge
 session `chgkw`, `chgtarget <pct>`, `chgmin`, `plug <0-2>`; occupancy
 `belts`, `seats`, `doors`, `windows` (bit masks, hex accepted).
+Contract 1.3: lane keeping `lka <0-4>` (in `0x0105`); fuel `fuelrange <km>`,
+`fueleco <L/100km>` (-1 = standing), `fuelrate <L/h>`; route `route <0-4>`,
+`man <0-13>`, `navdist <m>`, `eta <min>`, `road <0-6>`, `remaining <km>`,
+`lanes <count> <recommended mask> <arrow,arrow,...>` (`lanes 0` = none);
+texts `street`, `title`, `artist`, `source`, which take the rest of the
+line, spaces and UTF-8 included (`-` = empty). Buttons: `btn up|down|left|
+right|ok|back [long]` records one press (the counter steps, the press joins
+the last-three history); `held <mask>` sets the held bits (b0 up .. b5 back).
+The drive cycle never presses a button.
 `car` reads the current car type.
 
 A knob without a value reads the current setting; `reset` puts every knob
@@ -88,7 +102,10 @@ driver assist `eco 78`, `limit 50`, `risk 0`, `lane 3`, `gap 42`;
 contract 1.2 `cruise 0`, `setspd 0`, `gapset 0`, `mode 0`, `tp 2.3 2.3 2.2 2.2`,
 `ttire 35 35 33 33`, `tripkm 12.3`, `tripmin 18`, `tripavg 41`, `tripfuel 6.5`,
 `chgkw 0`, `chgtarget 80`, `chgmin 0`, `plug 0`, `belts 0x03`, `seats 0x03`,
-`doors 0`, `windows 0`.
+`doors 0`, `windows 0`; contract 1.3 `tt2 0`, `held 0`, `lka 0`,
+`fuelrange 520`, `fueleco -1`, `fuelrate 0.6`, `route 0`, `man 0`, `navdist 0`,
+`eta 0`, `road 0`, `remaining 0`, `lanes 0`, empty texts (`reset` keeps the
+button counter and history: they only move forward).
 
 Telltale bits 0-11: engine, oil, battery, brake, left, right, high beam, door,
 seatbelt, ABS, traction, TPMS. Bits 12-19 are the EV/hybrid lamps defined by
@@ -101,7 +118,12 @@ coolant interpolate through 12 phases over 44 s, lamps switch at the phase
 boundaries, fuel drains over the lap, and (ev/hybrid) motor power, state of
 charge, consumption, range, gear and the driver-assist record follow the
 same formulas as qt-cluster-demo's built-in demo, so the proxy path looks
-like `--demo`. The file format is documented in `cycles/demo.cycle`; write
+like `--demo`. For contract 1.3 it also drives a 22 km route of five
+legs per lap (North Wisteria Lane, Harbour Road, Station Square, Elm Street,
+Lakeside Park, each with its manoeuvre and lane arrows) that arrives in the
+lap's last phase, a four-track media playlist (15 s per track), the fuel
+range and rate, lane keeping (active while cruising, standby above 30 km/h)
+and the exterior lights. The file format is documented in `cycles/demo.cycle`; write
 another file for a different drive. `cycle stop` / `cycle start` on the
 control port pause and resume it (knobs win while paused; `cycle` reads
 the state). Without the flag the car sits at fixed values as before.
@@ -133,7 +155,7 @@ integration tests run this emulator on `vcan1` in all three car types.
 `src/main.cpp` arguments and threads; `src/State.*` the emulated car's
 values and served-PID set; `src/ObdEcu.cpp` the J1979 responder;
 `src/BmsEcu.cpp` the UDS/ISO-TP battery ECU; `src/Telltales.cpp` the
-`0x420` broadcast; `src/Control.cpp` the control-port knobs (port 8080 by default;
+`0x420`/`0x421`/`0x5C1` broadcasts; `src/Control.cpp` the control-port knobs (port 8080 by default;
 `--control-port=N` or `CAR_CAN_EMULATOR_CONTROL_PORT=N` in the environment moves it - the
 micropanel image uses 8090, because Kodi's web interface and the pattern generator's remote
 control own 8080 there).

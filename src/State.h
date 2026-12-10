@@ -73,6 +73,31 @@ struct EmuState {
     unsigned doors = 0x00;
     unsigned windows = 0x00;
 
+    // v1.3 (car-can-proxy contract 1.3), physical units.
+    uint32_t telltales2 = 0;          // 0x421 broadcast, the contract's second lamp word
+    unsigned buttonsHeld = 0;         // 0x5C1 broadcast: steering-wheel buttons held (bit b-1)
+    unsigned buttonCounter = 0;       //   events since start, mod 256 on the wire
+    uint8_t buttonEvents[3] = {};     //   newest first, button | press << 4
+    int laneKeep = 0;                 // DID 0x0105 byte 5: 0 none, 1 off, 2 standby, 3 active, 4 warning
+    int fuelRangeKm = 520;            // DID 0x010A (hybrid only)
+    double fuelEconomy = -1.0;        //   L/100 km, negative = standing
+    double fuelRateLph = 0.6;
+    int routeState = 0;               // DID 0x010B: 0 none, 1 idle, 2 guiding, 3 rerouting, 4 arrived
+    int navManoeuvre = 0;             //   contract manoeuvre code
+    int navDistM = 0;
+    int navEtaMin = 0;
+    int navRoad = 0;                  //   contract road class
+    double navRemainingKm = 0.0;
+    int laneCount = 0;                //   0..8
+    unsigned lanesRecommended = 0;    //   bit 0 = leftmost
+    int laneArrows[8] = {};           //   contract lane arrows, leftmost first
+    std::string street;               // DID 0x010C, UTF-8
+    std::string mediaTitle;           // DID 0x010D
+    std::string mediaArtist;          // DID 0x010E
+    std::string mediaSource;          // DID 0x010F
+    // Record a button press (control port only: the drive cycle never presses).
+    void pressButton(int button, bool longPress);
+
     // PIDs the OBD ECU serves for the current car type; bitmaps derive from it.
     std::set<uint8_t> servedPids;
     void selectCar(CarType c);

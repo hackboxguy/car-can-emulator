@@ -1,5 +1,7 @@
 // Control port: "knob" reads, "knob value" writes, one command per TCP
 // connection on port 8080 (echo -n "speed 90" | nc 127.0.0.1 8080).
+// Text knobs (street, title, artist, source) take the rest of the line,
+// spaces included; "-" sets an empty text.
 #include "DriveCycle.h"
 #include "State.h"
 #include "Threads.h"
@@ -18,12 +20,19 @@
 
 namespace {
 
-std::string handle(const std::string &cmdIn, const std::string &arg)
+int buttonFromName(const std::string &n)
+{
+    static const char *names[] = { "up", "down", "left", "right", "ok", "back" };
+    for (int i = 0; i < 6; i++) if (n == names[i]) return i + 1;
+    return 0;
+}
+
+std::string handle(const std::string &cmdIn, const std::string &arg, const std::string &rest)
 {
     std::string cmd = cmdIn;
     std::transform(cmd.begin(), cmd.end(), cmd.begin(), ::tolower);
     const bool set = !arg.empty();
-    char out[64];
+    char out[160];
     out[0] = 0;
     std::lock_guard<std::mutex> lock(g_state.mutex);
     EmuState &s = g_state;
@@ -98,6 +107,45 @@ std::string handle(const std::string &cmdIn, const std::string &arg)
     else if (cmd == "seats")   { if (set) s.seats = (unsigned)strtoul(arg.c_str(), NULL, 0) & 0x7F; else sprintf(out, "0x%02X\n", s.seats); }
     else if (cmd == "doors")   { if (set) s.doors = (unsigned)strtoul(arg.c_str(), NULL, 0) & 0x3F; else sprintf(out, "0x%02X\n", s.doors); }
     else if (cmd == "windows") { if (set) s.windows = (unsigned)strtoul(arg.c_str(), NULL, 0) & 0x1F; else sprintf(out, "0x%02X\n", s.windows); }
+    // v1.3
+    else if (cmd == "tt2")     { if (set) s.telltales2 = (uint32_t)strtoul(arg.c_str(), NULL, 0) & 0x3FFF; else sprintf(out, "0x%08X\n", s.telltales2); }
+    else if (cmd == "btn")     {   // btn <up|down|left|right|ok|back> [long]
+        const int b = buttonFromName(arg);
+        if (!b) sprintf(out, "usage: btn up|down|left|right|ok|back [long]\n");
+        else { s.pressButton(b, rest.find("long") != std::string::npos); sprintf(out, "%u\n", s.buttonCounter); }
+    }
+    else if (cmd == "held")    { if (set) s.buttonsHeld = (unsigned)strtoul(arg.c_str(), NULL, 0) & 0x3F; else sprintf(out, "0x%02X\n", s.buttonsHeld); }
+    else if (cmd == "lka")     { if (set) s.laneKeep = (int)clampi(atol(arg.c_str()), 0, 4); else sprintf(out, "%d\n", s.laneKeep); }
+    else if (cmd == "fuelrange"){ if (set) s.fuelRangeKm = (int)clampi(atol(arg.c_str()), 0, 65534); else sprintf(out, "%d\n", s.fuelRangeKm); }
+    else if (cmd == "fueleco") { if (set) s.fuelEconomy = clampd(atof(arg.c_str()), -1, 6553); else sprintf(out, "%.1f\n", s.fuelEconomy); }
+    else if (cmd == "fuelrate"){ if (set) s.fuelRateLph = clampd(atof(arg.c_str()), 0, 655); else sprintf(out, "%.2f\n", s.fuelRateLph); }
+    else if (cmd == "route")   { if (set) s.routeState = (int)clampi(atol(arg.c_str()), 0, 4); else sprintf(out, "%d\n", s.routeState); }
+    else if (cmd == "man")     { if (set) s.navManoeuvre = (int)clampi(atol(arg.c_str()), 0, 13); else sprintf(out, "%d\n", s.navManoeuvre); }
+    else if (cmd == "navdist") { if (set) s.navDistM = (int)clampi(atol(arg.c_str()), 0, 65534); else sprintf(out, "%d\n", s.navDistM); }
+    else if (cmd == "eta")     { if (set) s.navEtaMin = (int)clampi(atol(arg.c_str()), 0, 65534); else sprintf(out, "%d\n", s.navEtaMin); }
+    else if (cmd == "road")    { if (set) s.navRoad = (int)clampi(atol(arg.c_str()), 0, 6); else sprintf(out, "%d\n", s.navRoad); }
+    else if (cmd == "remaining"){ if (set) s.navRemainingKm = clampd(atof(arg.c_str()), 0, 6553); else sprintf(out, "%.1f\n", s.navRemainingKm); }
+    else if (cmd == "lanes")   {   // lanes <count> <recommended mask> <arrow,arrow,...>   (lanes 0 = none)
+        if (set) {
+            std::stringstream ls(rest);
+            int n = 0; std::string rec, arrows;
+            ls >> n >> rec >> arrows;
+            s.laneCount = (int)clampi(n, 0, 8);
+            s.lanesRecommended = (unsigned)strtoul(rec.c_str(), NULL, 0) & ((1u << s.laneCount) - 1u);
+            std::stringstream as(arrows);
+            std::string a;
+            for (int i = 0; i < 8; i++) s.laneArrows[i] = (i < s.laneCount && std::getline(as, a, ',')) ? (int)clampi(atol(a.c_str()), 0, 7) : 0;
+        } else {
+            int k = sprintf(out, "%d 0x%02X ", s.laneCount, s.lanesRecommended);
+            for (int i = 0; i < s.laneCount; i++) k += sprintf(out + k, i ? ",%d" : "%d", s.laneArrows[i]);
+            sprintf(out + k, "\n");
+        }
+    }
+    else if (cmd == "street" || cmd == "title" || cmd == "artist" || cmd == "source") {
+        std::string &t = cmd == "street" ? s.street : cmd == "title" ? s.mediaTitle : cmd == "artist" ? s.mediaArtist : s.mediaSource;
+        if (set) t = rest == "-" ? std::string() : rest.substr(0, 90);
+        else snprintf(out, sizeof out, "%s\n", t.c_str());
+    }
     else if (cmd == "car")     { sprintf(out, "%s\n", EmuState::carName(s.car)); }
     else if (cmd == "reset")   { s.resetKnobs(); sprintf(out, "ok\n"); }
     else if (cmd == "cycle")   {   // pause/resume the drive cycle; knobs win while paused
@@ -142,10 +190,14 @@ void socket_listener()
         ssize_t n = read(new_socket, buffer, sizeof(buffer) - 1);
         if (n > 0)
         {
-            std::string cmd, arg;
+            std::string cmd, arg, rest;
             std::stringstream msg(std::string(buffer, (size_t)n));
-            msg >> cmd >> arg;
-            const std::string reply = handle(cmd, arg);
+            msg >> cmd;
+            std::getline(msg, rest, '\n');             // the rest of the line, for text knobs
+            const size_t b = rest.find_first_not_of(" \t"), e = rest.find_last_not_of(" \t\r");
+            rest = b == std::string::npos ? std::string() : rest.substr(b, e - b + 1);
+            std::stringstream(rest) >> arg;
+            const std::string reply = handle(cmd, arg, rest);
             if (!reply.empty())
                 if (write(new_socket, reply.c_str(), reply.size()) < 0) perror("write");
         }

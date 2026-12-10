@@ -9,6 +9,7 @@
 
 #include <cerrno>
 #include <cstdio>
+#include <algorithm>
 #include <cstring>
 #include <iostream>
 #include <linux/can.h>
@@ -63,7 +64,8 @@ static bool buildDid(uint16_t did, std::vector<uint8_t> &out)
         put16(out, (int)(s.cruiseSetKmh * 10.0 + 0.5));
         out.push_back((uint8_t)s.cruiseGap);
         out.push_back((uint8_t)s.driveMode);
-        out.push_back(0); put16(out, 0);
+        out.push_back((uint8_t)s.laneKeep);          // v1.3
+        put16(out, 0);
         return true;
     case 0x0106:   // tires
         for (int i = 0; i < 4; i++) out.push_back((uint8_t)(s.tirePressure[i] * 20.0 + 0.5));
@@ -89,6 +91,30 @@ static bool buildDid(uint16_t did, std::vector<uint8_t> &out)
         out.push_back((uint8_t)s.windows);
         put32(out, 0);
         return true;
+    // ---- v1.3 ----
+    case 0x010A:   // fuel: a hybrid's; an EV has none
+        if (s.car != CarType::Hybrid) return false;
+        put16(out, s.fuelRangeKm);
+        put16(out, s.fuelEconomy < 0 ? 0xFFFF : (int)(s.fuelEconomy * 10.0 + 0.5));
+        put16(out, (int)(s.fuelRateLph * 100.0 + 0.5));
+        return true;
+    case 0x010B: { // navigation and route
+        out.push_back((uint8_t)s.routeState);
+        out.push_back((uint8_t)s.navManoeuvre);
+        put16(out, s.navDistM);
+        put16(out, s.navEtaMin);
+        out.push_back((uint8_t)s.navRoad);
+        put16(out, (int)(s.navRemainingKm * 10.0 + 0.5));
+        out.push_back((uint8_t)s.laneCount);
+        out.push_back((uint8_t)s.lanesRecommended);
+        uint32_t arrows = 0;
+        for (int i = 0; i < 8; i++) arrows |= (uint32_t)(s.laneArrows[i] & 7) << (3 * i);
+        out.push_back(arrows >> 16 & 0xFF); out.push_back(arrows >> 8 & 0xFF); out.push_back(arrows & 0xFF);
+        return true; }
+    case 0x010C: case 0x010D: case 0x010E: case 0x010F: {   // texts, UTF-8, at most 90 bytes
+        const std::string &t = did == 0x010C ? s.street : did == 0x010D ? s.mediaTitle : did == 0x010E ? s.mediaArtist : s.mediaSource;
+        out.insert(out.end(), t.begin(), t.begin() + (long)std::min<size_t>(t.size(), 90));
+        return true; }
     default:
         return false;
     }

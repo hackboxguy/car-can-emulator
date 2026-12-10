@@ -23,6 +23,23 @@ void EmuState::resetKnobs()
     tripKm = fresh.tripKm; tripMin = fresh.tripMin; tripAvgKmh = fresh.tripAvgKmh; tripFuelL100 = fresh.tripFuelL100;
     chargeKw = fresh.chargeKw; chargeTargetPct = fresh.chargeTargetPct; chargeMin = fresh.chargeMin; plug = fresh.plug;
     belts = fresh.belts; seats = fresh.seats; doors = fresh.doors; windows = fresh.windows;
+    telltales2 = fresh.telltales2;
+    buttonsHeld = fresh.buttonsHeld;                    // the counter and history are kept: they only move forward
+    laneKeep = fresh.laneKeep;
+    fuelRangeKm = fresh.fuelRangeKm; fuelEconomy = fresh.fuelEconomy; fuelRateLph = fresh.fuelRateLph;
+    routeState = fresh.routeState; navManoeuvre = fresh.navManoeuvre; navDistM = fresh.navDistM; navEtaMin = fresh.navEtaMin;
+    navRoad = fresh.navRoad; navRemainingKm = fresh.navRemainingKm;
+    laneCount = fresh.laneCount; lanesRecommended = fresh.lanesRecommended;
+    for (int i = 0; i < 8; i++) laneArrows[i] = fresh.laneArrows[i];
+    street = fresh.street; mediaTitle = fresh.mediaTitle; mediaArtist = fresh.mediaArtist; mediaSource = fresh.mediaSource;
+}
+
+void EmuState::pressButton(int button, bool longPress)
+{
+    buttonEvents[2] = buttonEvents[1];
+    buttonEvents[1] = buttonEvents[0];
+    buttonEvents[0] = static_cast<uint8_t>(button | ((longPress ? 2 : 1) << 4));
+    buttonCounter = (buttonCounter + 1) & 0xFF;
 }
 
 void EmuState::selectCar(CarType c)
